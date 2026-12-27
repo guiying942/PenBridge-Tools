@@ -1,0 +1,7 @@
+allow magisk uinput_device chr_file { read write open ioctl }
+allow magisk input_device chr_file { read write open ioctl }
+allow magisk sysfs file { read open getattr }
+allow shell sysfs file { read open getattr }
+allow shell uinput_device chr_file { read write open ioctl }
+allow shell input_device chr_file { read write open ioctl }
+allow bluetooth uhid_device chr_file { read write open ioctl }

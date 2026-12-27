@@ -1,0 +1,8 @@
+# 模块脚本在 Android 设备上执行，统一使用 LF 换行
+*.sh text eol=lf
+*.prop text eol=lf
+*.rule text eol=lf
+*.txt text eol=lf
+
+# 预编译 dex 按二进制处理
+*.dex binary
