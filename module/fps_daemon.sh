@@ -5,6 +5,8 @@
 RESETPROP=/data/adb/ksud
 LOCK=/data/local/tmp/y900_fps120_daemon.lock
 TARGET=120
+MODDIR=${0%/*}
+if [ -r "$MODDIR/screen_state.sh" ]; then . "$MODDIR/screen_state.sh"; else screen_on(){ return 0; }; fi
 
 if [ -f "$LOCK" ]; then
     oldpid=$(cat "$LOCK" 2>/dev/null)
@@ -21,5 +23,5 @@ trap 'rm -f "$LOCK" 2>/dev/null' EXIT INT TERM
 while true; do
     cur=$(getprop persist.vendor.dfps.level 2>/dev/null)
     [ "$cur" = "$TARGET" ] || "$RESETPROP" resetprop -p persist.vendor.dfps.level "$TARGET" >/dev/null 2>&1
-    sleep 3
+    if screen_on; then sleep 3; else sleep 15; fi
 done

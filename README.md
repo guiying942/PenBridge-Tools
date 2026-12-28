@@ -1,9 +1,9 @@
-# Y900 13 (TB522FU) 手写笔适配套件 · Y900 PenBridge v3.8
+# Y900 13 (TB522FU) 手写笔适配套件 · Y900 PenBridge v3.12
 
 面向 **联想拯救者 Y900 13（TB522FU）** 移植 **Xiaomi Pad 8 Pro HyperOS 4.0.6.0（Android 17）** 的手写笔适配方案，配套 **Lenovo Tab Pen Pro 2**。由合并版 KernelSU / SukiSU Nova 模块、配套 App 与修复版联想便签组成。
 
 - 作者：7-Shadow
-- 最终版本：模块 `v3.8`（versionCode 16）· 配套 App `2.0`（versionCode 211）· 便签 `2.0`
+- 最终版本：模块 `v3.12`（versionCode 20）· 配套 App `global_haptic`（versionCode 212）· 便签 `2.0`
 - 设备：Lenovo Y900 13 / TB522FU
 - 系统：HyperOS 4.0.6.0（Android 17，移植 ROM）
 - Root：SukiSU Nova / KernelSU（需支持模块与 systemless 脚本）
@@ -15,10 +15,11 @@
 
 | 目录 / 文件 | 内容 |
 |---|---|
-| `app/` | 配套 App 源码（Java），对应 Release 中的 `LenovoPenBridge_Pro2_2.0.apk` |
-| `module/` | SukiSU / KernelSU 模块脚本与配置（最终版），对应 Release 中的 `Y900_PenBridge_v3.8_Merged_SukiSU_Nova.zip`；`prebuilt/` 为预编译 dex 辅助程序 |
+| `app/` | 配套 App 源码（Java，2.0 基座），对应 Release 中的 `LenovoPenBridge_global_haptic_v2.2.apk` |
+| `app_patch/` | App 2.2 增量补丁：`patch_app.py` 向 2.0 反编译的 smali 注入「全局手写笔震动纹理」选项并重打包 |
+| `module/` | SukiSU / KernelSU 模块脚本与配置（最终版），对应 Release 中的 `y900_pen_bridge_v3.12_SukiSU_Nova.zip`；`prebuilt/` 为预编译 dex 辅助程序 |
 | `root_helpers/` | 模块 dex 辅助程序的 Java 源码（`InputDeviceCtl`、`PenCorner`） |
-| `RELEASE_v3.8.md` | v3.8 Release 发布说明与 SHA-256 校验值 |
+| `RELEASE_v3.12.md` | v3.12 Release 发布说明与 SHA-256 校验值（`RELEASE_v3.8.md` 为历史版本） |
 | `LICENSE.txt` | MIT 许可证 |
 
 > 编译产物（APK / 模块 zip）不纳入版本库，统一在 [Releases](../../releases) 页面下载。
@@ -29,9 +30,9 @@
 
 | 文件 | 说明 |
 |---|---|
-| `Y900_PenBridge_v3.8_Merged_SukiSU_Nova.zip` | 合并版 root 模块：手势、触感、分应用笔尖震动、磁吸电量弹窗、自动恢复、120Hz 修复等 |
-| `LenovoPenBridge_Pro2_2.0.apk` | 配套 App（包名 `com.x1y9.probe`）：HyperOS 风格设置界面、后台服务、BLE 触感/GATT 与电量读取 |
-| `ZuiNotes_2.0_xiaoai.apk` | 修复版联想便签：修复在 Android 17 上的启动闪退、版本号显示 2.0、启用 AI 卡片并接入小爱同学 |
+| `y900_pen_bridge_v3.12_SukiSU_Nova.zip` | 合并版 root 模块：手势、触感、分应用笔尖震动、全局震动纹理、磁吸电量弹窗、自动恢复、120Hz 修复、息屏待机优化 |
+| `LenovoPenBridge_global_haptic_v2.2.apk` | 配套 App（包名 `com.x1y9.probe`，versionCode 212）：HyperOS 风格设置界面、后台服务、BLE 触感/GATT 与电量读取、全局震动纹理选择 |
+| `ZuiNotes_2.0_xiaoai.apk` | 修复版联想便签（v3.8 Release 附件）：修复在 Android 17 上的启动闪退、版本号显示 2.0、启用 AI 卡片并接入小爱同学 |
 
 ---
 
@@ -75,17 +76,30 @@
 - App「连接与状态」中提供 **“磁吸拿起自动恢复”** 开关（默认开启）。
 - 静置超过 1 小时进入待机，不重复动作，下次拿起只恢复一次；另带 30 秒冷却与单实例锁保护。
 
+### 6. 震动延迟优化与全局震动纹理（v3.9 / v3.10）
+- v3.9：取消数字器休眠时每 30 秒一次的 HID 重连空转，只在真实「拿起」跃迁（`cps_wls_tx/online` 1→0、`fw_pen_state` asleep→awake）时恢复；恢复流程改为与 App 协同——先释放 GATT、再重连 HID、再重建 GATT，消除提笔书写窗口内 1.5–1.9 秒的震动中断。
+- v3.10：去掉恢复后 1.2 秒的延迟停震动（不再截断拿起后第一笔）；前台应用缓存与纹理解析内联进 `service.sh`，落笔到发出震动命令由约 54ms 降至约 28ms。
+- App「触感 → 全局手写笔震动纹理」：跟随应用 / 钢笔 / 圆珠笔 / 画笔 / 荧光笔 / 铅笔 / 橡皮擦，写入 `pen.xml` 的 `global_haptic_texture`，模块下一笔生效；倒置橡皮固定橡皮纹理，不受覆盖。
+- v3.11 修正优先级：翻头橡皮 → 联想笔记 / 联想文档 / GoodNotes 的分笔映射 → 其余应用才应用全局纹理，避免「选了全局钢笔后所有应用变成同一种震动」。
+
+### 7. 息屏 / 合盖待机优化（v3.12）
+- `screen_state.sh` 直接读背光节点判断亮灭，不 fork、不调 `dumpsys`，多个守护脚本共用；读不到节点时回退为“亮屏”，功能不失效。
+- GoodNotes 笔尖监控：息屏即停 UiAutomation 与每秒 `dumpsys`，循环降至 5 秒；掌托防误触：息屏恢复默认触摸模式，5 秒一轮。
+- 笔吸附监听：亮屏 0.1 秒（保拿起响应），息屏/合盖 1 秒；刷新率守护与按键守护亮屏 3 秒、息屏 15 秒。
+- 息屏时放回磁吸不再弹电量卡片；亮屏后自动恢复原速与原行为。
+
 ---
 
 ## 安装步骤
 
 1. 确认设备已 root 并安装 SukiSU Nova / KernelSU 管理器。
-2. 安装配套 App `LenovoPenBridge_Pro2_2.0.apk`；如需修复版便签，同时安装 `ZuiNotes_2.0_xiaoai.apk`（与系统便签共存，可按需选择打开）。
-3. 在 SukiSU / KernelSU 管理器中安装模块 `Y900_PenBridge_v3.8_Merged_SukiSU_Nova.zip`，然后**重启设备**。
+2. 安装配套 App `LenovoPenBridge_global_haptic_v2.2.apk`（**新签名，需先卸载旧版** `com.x1y9.probe`）；如需修复版便签，同时安装 `ZuiNotes_2.0_xiaoai.apk`（与系统便签共存，可按需选择打开）。
+3. 在 SukiSU / KernelSU 管理器中安装模块 `y900_pen_bridge_v3.12_SukiSU_Nova.zip`，然后**重启设备**。
 4. 重启后模块自动授予 App 所需权限并启动服务；在系统蓝牙设置中确认 `Lenovo Tab Pen Pro 2` 已配对。
-5. 打开「联想手写笔适配」App，按需配置手势、目标应用、触感强度与自动恢复开关。
+5. 打开「联想手写笔适配」App，按需配置手势、目标应用、触感强度、全局震动纹理与自动恢复开关。
 
 > 模块不修改 bootloader 或固件分区，可在管理器中随时禁用或卸载；卸载便签修复版不会删除便签数据。
+> LSPosed 插件 StylusHook 仅用于在「设置 → 手写笔设置」注入入口，不是手写笔功能的必需条件；换签名后重启一次即可让入口重新生效。
 
 ---
 
@@ -93,7 +107,7 @@
 
 - **手势**：触控区轻击 2 次（开关 + 目标应用 / 切换画笔橡皮）、侧身键上下滑复制粘贴、捏笔身唤起小爱
 - **顶部按键**：双击顶部按键小窗打开自定义应用
-- **触感**：捏笔力度、书写触感强度、倒置橡皮触感强度
+- **触感**：捏笔力度、书写触感强度、倒置橡皮触感强度、全局手写笔震动纹理（跟随应用 / 六种笔尖波形）
 - **连接与状态**：连接状态、磁吸拿起自动恢复开关、重新连接手写笔、打开蓝牙设备
 
 ---
@@ -104,6 +118,8 @@
 - **拿起笔要等一下才能写？** 仅久置磁吸后首次拿起时触发约 0.5 秒的 HID 快速重连；可在 App 内关闭“磁吸拿起自动恢复”。
 - **会影响耳机/键盘吗？** 不会。恢复流程只操作手写笔本身的 HID 连接，不重启蓝牙进程。
 - **GoodNotes 的震动和联想笔记一样吗？** 使用同一套笔身震动波形；GoodNotes 自带的平板扬声器书写音效保持系统原样。
+- **全局震动纹理设了钢笔，为什么 GoodNotes 还是分笔尖震动？** v3.11 起分笔映射优先，全局纹理只作用于没有笔尖适配的应用。
+- **息屏后功能还正常吗？** 正常。息屏只是把轮询降频（笔吸附 1 秒、笔尖监控与掌托 5 秒、守护进程 15 秒），并在息屏时暂停电量弹窗；亮屏立即恢复原速。
 - **需要额外安装 Xposed 吗？** 不需要。
 
 ---
@@ -111,7 +127,7 @@
 ## 校验值（SHA-256）
 
 ```
-LenovoPenBridge_Pro2_2.0.apk            d261157fc1624fbed4f3c7113fe8c1304f50ef0667226bd519ab336d0444ff85
-Y900_PenBridge_v3.8_Merged_SukiSU_Nova.zip  640eccc8cacdf8113468eaaeec5b98cf5a1e29b9dfabbbfcfff2adcd06951e8e
-ZuiNotes_2.0_xiaoai.apk                 0f921a232077773525cbb02f2a5623072354723b4fa11818fb9c15a38a0a17e2
+LenovoPenBridge_global_haptic_v2.2.apk        79e7e7f48640441d5864d61556ab44b5c2a9b6cceb873b5cc53887fc7c7f2708
+y900_pen_bridge_v3.12_SukiSU_Nova.zip         e3dede89954d4eae73e1aeac8f7ca8e873655899d38a71e686c0a616c2287a3b
+ZuiNotes_2.0_xiaoai.apk                       0f921a232077773525cbb02f2a5623072354723b4fa11818fb9c15a38a0a17e2
 ```

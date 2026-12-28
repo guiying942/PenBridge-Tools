@@ -5,6 +5,7 @@ PIDFILE=/data/local/tmp/y900_pen_bridge.pid
 oldpid=$(cat "$PIDFILE" 2>/dev/null)
 if [ -n "$oldpid" ] && kill -0 "$oldpid" 2>/dev/null && tr '\000' ' ' < "/proc/$oldpid/cmdline" 2>/dev/null | grep -q 'y900_pen_bridge/service.sh'; then exit 0; fi
 echo $$ > "$PIDFILE"
+if [ -r "$MODDIR/screen_state.sh" ]; then . "$MODDIR/screen_state.sh"; else screen_on(){ return 0; }; fi
 log(){ echo "$(date '+%F %T') $*" >> "$LOG"; }
 while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
 # ===== merged from Y900 PenButtons + FPS120 =====
@@ -79,12 +80,24 @@ haptic_stop(){
   (am start-foreground-service -a com.x1y9.probe.HAPTIC_STOP \
     -n com.x1y9.probe/com.x1y9.app.PenBridgeService </dev/null >/dev/null 2>&1) &
 }
+refresh_focus_cache(){
+  fg=$(dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus=')
+  app=other
+  case "$fg" in
+    *' com.zui.notes/'*) app=notes ;;
+    *' com.lenovo.office/'*) app=office ;;
+    *' com.goodnotesapp/'*) app=goodnotes ;;
+  esac
+  echo "$app" > "$MODDIR/focus_app_cache"
+}
+# Source the texture resolver once (zero fork / zero dumpsys on stroke-down).
+SOURCE_ONLY=1
+. "$MODDIR/select_texture.sh"
 start_selected_texture(){
-  selected=$(sh "$MODDIR/select_texture.sh" "$1")
-  [ -n "$selected" ] || return
-  set -- $selected
-  haptic_continuous "$1" "$2" "$3"
-  log "haptic texture wave=$1 level=$2 mode=$3"
+  resolve_texture "$1"
+  [ -n "$TEX_WAVE" ] || return
+  haptic_continuous "$TEX_WAVE" "$TEX_LEVEL" "$TEX_MODE"
+  log "haptic texture wave=$TEX_WAVE level=$TEX_LEVEL mode=$TEX_MODE"
 }
 pen_event_stream(){
   getevent -lt "$1" 2>/dev/null &
@@ -92,10 +105,11 @@ pen_event_stream(){
   while kill -0 "$reader" 2>/dev/null; do
     if ls -l "/proc/$reader/fd" 2>/dev/null | grep -q '(deleted)'; then
       log "pen input removed; reconnecting reader $reader"
+      date +%s > /data/local/tmp/.pen_input_reset 2>/dev/null
       kill "$reader" 2>/dev/null
       break
     fi
-    sleep 1
+    if screen_on; then sleep 1; else sleep 5; fi
   done
   wait "$reader" 2>/dev/null
 }
@@ -109,15 +123,20 @@ haptic_pen_monitor(){
     done
     if [ -z "$pdev" ]; then sleep 2; continue; fi
     log "haptic listening $pdev"
+    refresh_focus_cache
     rubber=0; touching=0
     pen_event_stream "$pdev" | while IFS= read -r line; do
       case "$line" in
         *BTN_TOOL_RUBBER*DOWN*) rubber=1; touching=1; start_selected_texture rubber; log "haptic eraser start" ;;
-        *BTN_TOOL_RUBBER*UP*) rubber=0; touching=0; haptic_stop; log "haptic eraser stop" ;;
+        *BTN_TOOL_RUBBER*UP*) rubber=0; touching=0; haptic_stop; (refresh_focus_cache) & log "haptic eraser stop" ;;
         *BTN_TOUCH*DOWN*)
-          if [ "$rubber" -eq 0 ] && [ "$touching" -eq 0 ]; then touching=1; start_selected_texture pen; fi ;;
+          if [ "$rubber" -eq 0 ] && [ "$touching" -eq 0 ]; then
+            touching=1
+            [ -r "$MODDIR/focus_app_cache" ] || refresh_focus_cache
+            start_selected_texture pen
+          fi ;;
         *BTN_TOUCH*UP*)
-          if [ "$rubber" -eq 0 ] && [ "$touching" -eq 1 ]; then touching=0; haptic_stop; log "haptic ballpoint stop"; fi ;;
+          if [ "$rubber" -eq 0 ] && [ "$touching" -eq 1 ]; then touching=0; haptic_stop; (refresh_focus_cache) & log "haptic ballpoint stop"; fi ;;
       esac
     done
     sleep 1
@@ -132,6 +151,8 @@ haptic_pen_monitor &
 PEN_WLS=/sys/class/power_supply/cps_wls_tx/online
 PEN_PREF=/data/user/0/com.x1y9.probe/shared_prefs/pen.xml
 PEN_RECOVER_LOCK=/data/local/tmp/.pen_recover.lock
+PEN_INPUT_RESET=/data/local/tmp/.pen_input_reset
+PEN_SELF_REFRESH=/data/local/tmp/.pen_self_refresh
 PEN_RECOVER_MIN_DOCK=10
 PEN_RECOVER_LONG_DOCK=3600
 PEN_RECOVER_COOLDOWN=30
@@ -152,13 +173,25 @@ pen_mac(){
 }
 recover_pen_hid(){
   docked="$1"
+  # Mark this as a module-initiated HID refresh so pen_attach_monitor does not
+  # mistake the resulting input-device re-enumeration for an external pen wake.
+  date +%s > "$PEN_SELF_REFRESH" 2>/dev/null
+  # Stop any continuous haptic before the link bounces, otherwise a write may be
+  # left running after the pen is lifted (strokes and vibration out of sync).
+  haptic_stop
+  # Ask the companion app to close its BLE GATT client FIRST. Its own HID_HOST
+  # disconnect needs BLUETOOTH_PRIVILEGED (unavailable to uid 10297), so root
+  # penhid.dex performs the actual HID disconnect/reconnect below. Closing GATT
+  # first frees the ACL for HID reconnect and lets the app reattach GATT and
+  # finish haptic config immediately on HID CONNECTED instead of waiting for its
+  # 1.5s hidPoll (the source of the 1-2s haptic lag after pickup).
+  (am start-foreground-service -a com.x1y9.probe.HID_REFRESH     -n com.x1y9.probe/com.x1y9.app.PenBridgeService </dev/null >/dev/null 2>&1) &
+  sleep 0.1
   # Only drop and re-open the pen's HID profile through the system HID host service
   # (root app_process helper). This does NOT restart the bluetooth process, so other
   # connected devices (earbuds, keyboards) stay connected.
-  # The helper waits for the disconnect to land, reconnects immediately and exits 0
-  # as soon as the pen HID profile is back (~0.4s total).
   mac=$(pen_mac)
-  log "pen recovery: refreshing only the pen HID connection (docked ${docked}s mac=${mac:-auto})"
+  log "pen recovery: refreshing pen HID + GATT (docked ${docked}s mac=${mac:-auto})"
   t0=$(date +%s)
   attempt=0
   while [ "$attempt" -lt 2 ]; do
@@ -169,17 +202,42 @@ recover_pen_hid(){
       [ -n "$line" ] && log "penhid: $line"
     done
     if [ "$rc" = "0" ]; then
+      # Trigger the companion app's fast GATT reconnect (500ms) instead of waiting
+      # for its 1.5s hidPoll, so haptic config finishes ~0.6s after HID is back.
+      (am start-foreground-service -a reconfigure         -n com.x1y9.probe/com.x1y9.app.PenBridgeService </dev/null >/dev/null 2>&1) &
       t1=$(date +%s)
-      log "pen recovery done in $((t1 - t0))s (pen HID reconnected, other bluetooth devices untouched)"
-      return
-    fi
-    if [ "$rc" = "3" ]; then
-      log "pen recovery skipped: pen HID not connected"
+      log "pen recovery done in $((t1 - t0))s (pen HID reconnected, app GATT reconfigured)"
+      # Any stale continuous command was already cleared before the link bounce
+      # (recover_pen_hid start + app HID_REFRESH). Do NOT schedule a delayed stop
+      # here: it used to cut off the very first stroke right after pickup.
       return
     fi
     log "pen recovery: helper exit=$rc (attempt $attempt)"
     sleep 0.5
   done
+}
+last_recover=0
+maybe_recover(){
+  reason="$1"; docked="${2:-0}"
+  if ! recover_enabled; then
+    log "pen recovery skipped: disabled in app settings ($reason)"
+    return 1
+  fi
+  now=$(date +%s)
+  lock_ts=$(cat "$PEN_RECOVER_LOCK" 2>/dev/null)
+  if [ -n "$lock_ts" ] && [ $((now - lock_ts)) -lt 25 ]; then
+    log "pen recovery skipped: already running ($reason)"
+    return 1
+  fi
+  if [ "$last_recover" != "0" ] && [ $((now - last_recover)) -lt "$PEN_RECOVER_COOLDOWN" ]; then
+    log "pen recovery skipped: cooldown ($reason)"
+    return 1
+  fi
+  echo "$now" > "$PEN_RECOVER_LOCK" 2>/dev/null
+  last_recover=$now
+  log "pen recovery trigger: $reason (docked ${docked}s)"
+  ( recover_pen_hid "$docked"; rm -f "$PEN_RECOVER_LOCK" ) &
+  return 0
 }
 pen_attach_monitor(){
   [ -r "$PEN_WLS" ] || return
@@ -187,7 +245,13 @@ pen_attach_monitor(){
   dock_at=0
   [ "$last" = "1" ] && dock_at=$(date +%s)
   long_dock=0
-  last_recover=0
+  last_reset=""
+  pen_asleep=0
+  sleep_since=0
+  sleep_attempts=0
+  screen_was_on=0
+  need_wake_recover=0
+  tick=0
   log "pen attach monitor started (cps_wls_tx online=$last)"
   while true; do
     v=$(cat "$PEN_WLS" 2>/dev/null)
@@ -200,9 +264,15 @@ pen_attach_monitor(){
         lvl=$(cat /sys/class/power_supply/cps_wls_tx/capacity 2>/dev/null)
         dock_at=$(date +%s)
         long_dock=0
+        sleep_attempts=0
+        need_wake_recover=0
         log "pen placed on charger (online=1 capacity=$lvl)"
-        (am start-foreground-service -a com.x1y9.probe.PEN_ATTACHED \
-          -n com.x1y9.probe/com.x1y9.app.PenBridgeService </dev/null >/dev/null 2>&1) &
+        if screen_on; then
+          (am start-foreground-service -a com.x1y9.probe.PEN_ATTACHED \
+            -n com.x1y9.probe/com.x1y9.app.PenBridgeService </dev/null >/dev/null 2>&1) &
+        else
+          log "screen off: skip pen battery pill"
+        fi
         last=1
       fi
     elif [ "$v" != "1" ] && [ "$last" = "1" ]; then
@@ -214,20 +284,7 @@ pen_attach_monitor(){
         long_dock=0
       fi
       if [ "$docked" -ge "$PEN_RECOVER_MIN_DOCK" ]; then
-        if ! recover_enabled; then
-          log "pen recovery skipped: disabled in app settings"
-        else
-          lock_ts=$(cat "$PEN_RECOVER_LOCK" 2>/dev/null)
-          if [ -n "$lock_ts" ] && [ $((now - lock_ts)) -lt 25 ]; then
-            log "pen recovery skipped: already running"
-          elif [ "$last_recover" != "0" ] && [ $((now - last_recover)) -lt "$PEN_RECOVER_COOLDOWN" ]; then
-            log "pen recovery skipped: cooldown"
-          else
-            echo "$now" > "$PEN_RECOVER_LOCK" 2>/dev/null
-            last_recover=$now
-            ( recover_pen_hid "$docked"; rm -f "$PEN_RECOVER_LOCK" ) &
-          fi
-        fi
+        maybe_recover "pickup after ${docked}s on charger" "$docked"
       fi
       dock_at=0
       last="$v"
@@ -240,7 +297,50 @@ pen_attach_monitor(){
     else
       last="$v"
     fi
-    sleep 0.1
+    # The touchscreen driver re-enumerates NVTCapacitivePen when the pen digitizer sleeps.
+    # Ignore re-enumeration caused by our own HID refresh: it used to clear
+    # sleep_attempts and re-arm recovery forever, bouncing HID/GATT every 30s while
+    # the pen was simply idle, which interrupted haptics mid-stroke.
+    rm_ts=$(cat "$PEN_INPUT_RESET" 2>/dev/null)
+    self_ts=$(cat "$PEN_SELF_REFRESH" 2>/dev/null)
+    self_recent=0
+    if [ -n "$self_ts" ] && [ $((now - self_ts)) -lt 5 ]; then self_recent=1; fi
+    if [ -n "$rm_ts" ] && [ "$rm_ts" != "$last_reset" ]; then
+      last_reset="$rm_ts"
+      if [ "$self_recent" = "1" ]; then
+        log "pen input re-enumerated (self HID refresh, ignored)"
+      else
+        need_wake_recover=1
+        log "pen digitizer re-enumerated externally; armed HID refresh for next wake"
+      fi
+    fi
+    tick=$((tick + 1))
+    if [ $((tick % 10)) -eq 0 ]; then
+      if cat /proc/fw_pen_state >/dev/null 2>&1; then
+        if [ "$pen_asleep" = "1" ]; then
+          asleep_for=$((now - sleep_since))
+          pen_asleep=0
+          log "pen digitizer awake after ${asleep_for}s asleep"
+          # Recover ONCE on a genuine asleep -> awake transition (pen picked up
+          # from desk / first hover), never on a periodic idle timer.
+          if [ "$need_wake_recover" = "1" ] || [ "$asleep_for" -ge 45 ]; then
+            need_wake_recover=0
+            maybe_recover "pen woke up after ${asleep_for}s asleep"
+          fi
+        fi
+      else
+        if [ "$pen_asleep" != "1" ]; then
+          pen_asleep=1
+          sleep_since=$now
+          screen_was_on=0
+          haptic_stop
+          log "pen digitizer asleep (no pen fw response)"
+        fi
+      fi
+    fi
+    # Screen off / folio closed: idle the pickup poll at 1s instead of 0.1s so
+    # standby stops waking 10 times a second; resume fast polling when lit.
+    if screen_on; then sleep 0.1; else sleep 1; fi
   done
 }
 pen_attach_monitor &
@@ -282,6 +382,9 @@ pref_bool(){
 }
 pref_str(){
   sed -n "s/.*<string name=\"$1\">\([^<]*\)<\/string>.*/\1/p" "$PEN_PREF" 2>/dev/null | head -n 1
+}
+pref_int(){
+  sed -n "s/.*<int name=\"$1\" value=\"\([0-9]*\)\".*/\1/p" "$PEN_PREF" 2>/dev/null | head -n 1
 }
 start_top_window(){
   if [ "$(pref_bool tail)" = "false" ]; then
@@ -351,14 +454,23 @@ start_double_tap_action(){
   comp=$(pref_str double_tap_component)
   case "$comp" in
     "")
-      (am start -n com.zui.notes/com.zui.notes.home.MainActivity </dev/null >/dev/null 2>&1) &
-      log "double tap: open Lenovo Notes (default)" ;;
+      log "tap action: no app selected, ignored" ;;
     toggle)
       toggle_brush_eraser ;;
     *)
       (am start -n "$comp" </dev/null >/dev/null 2>&1) &
-      log "double tap: open $comp" ;;
+      log "tap action: open $comp" ;;
   esac
+}
+handle_tap(){
+  got="$1"
+  want=$(pref_int tap_count)
+  [ "$want" = "3" ] || want=2
+  log "tap gesture: ${got}x (configured ${want}x)"
+  if [ "$got" = "$want" ]; then
+    haptic_impact 4 3 1
+    start_double_tap_action
+  fi
 }
 handle_device(){
   dev="$1"; squeezing=0; squeeze_at=0; top_release_at=""
@@ -366,7 +478,8 @@ handle_device(){
   log "listening $dev with HyperOS shortcut channel disabled"
   pen_event_stream "$dev" | while IFS= read -r line; do
     case "$line" in
-      *MSC_SCAN*000c0601*) haptic_impact 4 3 1; start_double_tap_action ;;
+      *MSC_SCAN*000c0601*) handle_tap 2 ;;
+      *MSC_SCAN*000c0602*) handle_tap 3 ;;
       *MSC_SCAN*000c0613*) haptic_impact 1 2 1; input keycombination 113 31; log "swipe up: ctrl+c" ;;
       *MSC_SCAN*000c0612*) haptic_impact 1 2 1; input keycombination 113 50; log "swipe down: ctrl+v" ;;
       *MSC_SCAN*000c0619*) haptic_impact 7 3 1; squeezing=1; squeeze_at=$(date +%s%3N) ;;

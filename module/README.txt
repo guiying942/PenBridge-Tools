@@ -1,5 +1,5 @@
 Y900 13 (TB522FU) HyperOS 4.0.6.0 手写笔适配 + 120Hz 刷新率 合并模块
-Version v3.8  ·  Author: 7-Shadow
+Version v3.12  ·  Author: 7-Shadow
 
 本模块合并了：
 1) Lenovo Tab Pen Pro 2 Bridge v2.0（手写笔手势 / 触感 / 掌托 / 便签快捷）
@@ -38,12 +38,35 @@ Features:
   重连，并在 HID 重新连接（约 0.4 秒）时立即退出；拿起后约 0.5 秒笔即可书写
   v3.5：阈值 10 秒；App“连接与状态”新增“磁吸拿起自动恢复”开关（auto_recover，默认开）；
   静置超过 1 小时进入待机（不重复动作），下次拿起只恢复一次；恢复任务单实例 + 30 秒冷却
+- 放置后拿起断连 / 震动延迟修复（v3.9）：移除数字器休眠时的 30 秒周期性 HID 重连空转
+  （自触发的 .pen_input_reset 不再清零 sleep_attempts，5 秒内忽略），
+  仅在真实状态跃迁时恢复：cps_wls_tx/online 1→0（磁吸拿起）或 /proc/fw_pen_state asleep→awake（离桌拿起）。
+  恢复流程与配套 App 协同：HAPTIC_STOP → App HID_REFRESH 先释放 GATT → root penhid.dex 重连 HID
+  → App reconfigure 在约 0.6 秒内重建 GATT 与震动配置 → 1.2 秒后再次 HAPTIC_STOP 清除残留命令；
+  消除提笔书写窗口内 1.5–1.9 秒的震动通道中断，笔迹与震动同步
+- 进一步降低震动延迟 + 全局手写笔震动纹理自定义（v3.10）：
+  移除恢复成功后 1.2 秒的延迟停震动（避免截断拿起后立即写下的第一笔震动）；
+  前台应用缓存与纹理解析内联到 service.sh（零 fork、零 dumpsys），落笔到发出震动命令
+  从约 54ms 降至约 28ms。
+  配套 App「触感 → 全局手写笔震动纹理」可选择「跟随应用」或 GoodNotes 六种笔尖波形
+  （钢笔 36 5 1 / 圆珠笔 32 5 1 / 画笔 33 5 1 / 荧光笔 34 5 1 / 铅笔 33 3 1 /
+  橡皮擦 35 3 0），全系统强制生效；倒置橡皮仍固定使用橡皮纹理。
+- 全局纹理优先级修正（v3.11）：纹理解析顺序改为「翻头橡皮 → 联想笔记 / 联想文档 / GoodNotes 的
+  分笔映射 → 其余应用才应用全局纹理」，修复 v3.10 中选择全局钢笔后所有应用（含 GoodNotes）
+  落笔一律变成同一种波形的问题；pen.xml 的 global_haptic_texture 默认值改回 follow。
+- 息屏 / 合盖待机优化（v3.12）：新增 screen_state.sh（读背光节点判断亮灭，不 fork、不调 dumpsys，
+  读不到时回退为亮屏），所有守护脚本接入：
+  · GoodNotes 笔尖监控：息屏停 UiAutomation 与每秒 dumpsys，循环 5 秒；亮屏自动重启
+  · 掌托防误触：息屏恢复默认触摸模式并跳过 dumpsys，5 秒一轮
+  · 笔吸附监听：亮屏 0.1 秒（保拿起响应），息屏 / 合盖 1 秒
+  · 刷新率守护与按键守护：亮屏 3 秒，息屏 15 秒
+  · 息屏时放回磁吸不再弹电量卡片；亮屏后恢复原速与原行为
 
 Requirements:
 - Lenovo Y900 13 / TB522FU running HyperOS 4.0.6.0 (Android 17)
 - unlocked bootloader and SukiSU Nova / KernelSU root
 - paired Lenovo Tab Pen Pro 2
-- companion APK com.x1y9.probe (LenovoPenBridge 2.0, versionCode 211+) installed with Bluetooth/notification permissions
+- companion APK com.x1y9.probe (LenovoPenBridge 2.1, versionCode 212+) installed with Bluetooth/notification permissions
 
 Install companion APK first, then install this module ZIP in SukiSU/KernelSU manager and reboot.
 This module does not modify bootloader or firmware partitions.

@@ -4,6 +4,7 @@
 MODDIR=${0%/*}
 TP=vendor.lenovo.hardware.touchscreen.ITouchscreen/default
 active=0
+if [ -r "$MODDIR/screen_state.sh" ]; then . "$MODDIR/screen_state.sh"; else screen_on(){ return 0; }; fi
 
 set_mode() {
   response=$(service call "$TP" 7 i32 "$1" 2>/dev/null) || return 1
@@ -20,6 +21,12 @@ trap 'restore; exit 0' HUP INT TERM
 trap 'restore' EXIT
 
 while true; do
+  # Screen off / folio closed: restore normal touch mode and skip dumpsys.
+  if ! screen_on; then
+    restore
+    sleep 5
+    continue
+  fi
   focus=$(dumpsys window 2>/dev/null | sed -n 's/.*mCurrentFocus=Window{[^ ]* [^ ]* \([^}]*\)}.*/\1/p' | head -n 1)
   enabled=$(cat "$MODDIR/palm_rejection_enabled" 2>/dev/null)
   case "$focus" in
